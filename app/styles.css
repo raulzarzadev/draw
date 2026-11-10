@@ -1023,3 +1023,29 @@ select:disabled:where(:not(.excalidraw *)) {
 .canvas-frame .excalidraw .ToolIcon__lock {
   display: none;
 }
+
+.object-lock-actions { display: grid; gap: 8px; border-top: 1px solid #edf0f4; padding-top: 12px; }
+.object-lock-actions button { min-height: 44px; text-align: left; }
+.object-lock-actions button:disabled { opacity: .5; cursor: default; }
+.object-lock-actions button:focus-visible { outline: 2px solid #655dc4; outline-offset: 2px; }
+
+/* Reserve only the screen edge for opening; the rest remains drawable. */
+.sidebar-swipe-edge {
+  position: fixed;
+  z-index: 28;
+  top: max(56px, env(safe-area-inset-top));
+  bottom: max(60px, env(safe-area-inset-bottom));
+  left: 0;
+  width: 20px;
+  touch-action: pan-y;
+}
+
+/* Visual scale guide follows the camera and stays out of exports and input. */
+.canvas-dot-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background-image: radial-gradient(circle at 0 0, var(--dot-color, #64748b40) 1px, transparent 1.1px);
+  background-size: 24px 24px;
+}

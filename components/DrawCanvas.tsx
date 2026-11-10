@@ -3,7 +3,7 @@
 import PocketBaseClient from "pocketbase";
 import { createPortal } from "react-dom";
 import type PocketBase from "pocketbase";
-import type { AuthModel } from "pocketbase";
+import type { AuthModel, SendOptions } from "pocketbase";
 import type { ComponentType } from "react";
 import type { Collaborator, ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -111,7 +111,8 @@ type ExcalidrawModule = {
     localAppState: "local" | "database",
   ) => string;
   reconcileElements: typeof import("@excalidraw/excalidraw")["reconcileElements"];
-  CaptureUpdateAction: { NEVER: "NEVER" };
+  newElementWith: typeof import("@excalidraw/excalidraw")["newElementWith"];
+  CaptureUpdateAction: { NEVER: "NEVER"; IMMEDIATELY: "IMMEDIATELY" };
 };
 
 type EditorAPI = ExcalidrawImperativeAPI;
@@ -504,7 +505,18 @@ const getEmail = (user: AuthModel) => {
 };
 
 export default function DrawCanvas() {
-  const pb = useMemo(() => new PocketBaseClient(pocketBaseUrl), []);
+  const pb = useMemo(() => {
+    const client = new PocketBaseClient(pocketBaseUrl);
+    client.beforeSend = (url, options) => {
+      options.fetch = (input, init) => {
+        const timeout = AbortSignal.timeout(20000);
+        const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+        return fetch(input, { ...init, signal });
+      };
+      return { url, options };
+    };
+    return client;
+  }, []);
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
 
   const changeLocale = (nextLocale: Locale) => {
@@ -533,6 +545,7 @@ function DrawWorkspace({
   const [isMobile, setIsMobile] = useState(false);
   const mobileMenuRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
+  const sidebarEdgeRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string>(t.status.ready);
   const [authPromptOpen, setAuthPromptOpen] = useState(false);
   const [authPromptMessage, setAuthPromptMessage] = useState<string>();
@@ -543,6 +556,8 @@ function DrawWorkspace({
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestScene = useRef(new Map<string, SceneData>());
   const savingScene = useRef(false);
+  const sessionExpired = useRef(false);
+  const saveFailures = useRef(0);
   const flushSceneRef = useRef<() => void>(() => {});
   const localDraftToImport = useRef<Drawing | null>(null);
   const userId = user?.id ?? null;
@@ -591,6 +606,64 @@ function DrawWorkspace({
   );
 
   const closeAuthPrompt = useCallback(() => setAuthPromptOpen(false), []);
+
+  useEffect(() => {
+    let disposed = false;
+    let checking: Promise<void> | null = null;
+    let checkedAt = 0;
+    const requestLogin = () => {
+      if (disposed || !pb.authStore.record) return;
+      sessionExpired.current = true;
+      const message = locale === "es"
+        ? "Tu sesión caducó. Inicia sesión de nuevo para sincronizar tus dibujos."
+        : "Your session expired. Sign in again to sync your drawings.";
+      setAuthPromptMessage(message);
+      setAuthPromptOpen(true);
+      setStatus(message);
+    };
+    const previousAfterSend = pb.afterSend;
+    pb.afterSend = (response: Response, data: unknown, options: SendOptions = {}) => {
+      const sentToken = new Headers(options.headers).get("Authorization");
+      if (response.status === 401 && sentToken === pb.authStore.token &&
+          !response.url.includes("/auth-with-")) requestLogin();
+      return previousAfterSend ? previousAfterSend(response, data, options) : data;
+    };
+    const validate = () => {
+      if (!pb.authStore.record || document.visibilityState !== "visible") return;
+      if (!pb.authStore.isValid) { requestLogin(); return; }
+      if (checking || sessionExpired.current || Date.now() - checkedAt < 60000) return;
+      checkedAt = Date.now();
+      const token = pb.authStore.token;
+      // Use send so a failed refresh cannot clear the account and pending edits.
+      checking = pb.send<{ token: string; record: NonNullable<AuthModel> }>("/api/collections/users/auth-refresh", {
+        method: "POST", requestKey: null,
+      }).then(result => {
+        if (!disposed && pb.authStore.token === token) pb.authStore.save(result.token, result.record);
+      }).catch(() => {
+        // Only explicit authentication rejection opens login; offline is retryable.
+        checkedAt = 0;
+      }).finally(() => { checking = null; });
+    };
+    const stop = pb.authStore.onChange(() => {
+      if (!pb.authStore.isValid) return;
+      sessionExpired.current = false;
+      saveFailures.current = 0;
+      setAuthPromptOpen(false);
+      flushSceneRef.current();
+    });
+    validate();
+    window.addEventListener("online", validate);
+    document.addEventListener("visibilitychange", validate);
+    const timer = setInterval(validate, 60000);
+    return () => {
+      disposed = true;
+      stop();
+      clearInterval(timer);
+      window.removeEventListener("online", validate);
+      document.removeEventListener("visibilitychange", validate);
+      pb.afterSend = previousAfterSend;
+    };
+  }, [pb, locale]);
 
   const loadFreeDrawing = useCallback(() => {
     const drawing = loadLocalDrawing("");
@@ -715,13 +788,13 @@ function DrawWorkspace({
 
   useEffect(() => {
     if (sharedLink) {
-      if (userId) setAuthPromptOpen(false);
+      if (userId && !sessionExpired.current) setAuthPromptOpen(false);
       void loadSharedDrawing(sharedLink);
       return;
     }
 
     if (user) {
-      setAuthPromptOpen(false);
+      if (!sessionExpired.current) setAuthPromptOpen(false);
       void loadDrawings(localDraftToImport.current);
       const refresh = () => {
         if (document.visibilityState === "visible") void loadDrawings(localDraftToImport.current);
@@ -758,14 +831,17 @@ function DrawWorkspace({
       setDrawings(items => items.filter(item => item.id !== activeId));
       setActiveId(null);
     };
+    let refreshing = false;
     const refresh = async () => {
+      if (disposed || refreshing || sessionExpired.current) return;
+      refreshing = true;
       try {
         applyRemote(await pb.collection("drawings").getOne<Drawing>(activeId, {
           ...options, requestKey: null,
         }));
       } catch (error) {
         if (error instanceof Error && "status" in error && [403, 404].includes(Number(error.status))) removeRemote();
-      }
+      } finally { refreshing = false; }
     };
     const subscriptions: Array<() => Promise<void>> = [];
     const keepSubscription = (stop: () => Promise<void>) => {
@@ -824,12 +900,14 @@ function DrawWorkspace({
   // Lock horizontal swipes only after intent is clear, preserving list scrolling.
   useEffect(() => {
     const panel = sidebarRef.current;
-    if (!panel || !isMobile || sidebarCollapsed) return;
+    const targetSurface = sidebarCollapsed ? sidebarEdgeRef.current : panel;
+    if (!panel || !isMobile || !targetSurface || authPromptOpen || adminPanelOpen || sharePanelOpen || pendingDelete) return;
     let gesture: { x: number; y: number; axis: "pending" | "horizontal" | "vertical"; offset: number } | null = null;
     let suppressClick = false;
     const reset = () => {
       gesture = null;
       panel.style.removeProperty("transform");
+      panel.style.removeProperty("display");
     };
     const start = (event: TouchEvent) => {
       suppressClick = false;
@@ -846,18 +924,24 @@ function DrawWorkspace({
       const dy = event.touches[0].clientY - gesture.y;
       if (gesture.axis === "pending") {
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
-        gesture.axis = dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.2 ? "horizontal" : "vertical";
+        gesture.axis = (sidebarCollapsed ? dx > 0 : dx < 0) && Math.abs(dx) > Math.abs(dy) * 1.2 ? "horizontal" : "vertical";
       }
       if (gesture.axis !== "horizontal") return;
       if (event.cancelable) event.preventDefault();
       suppressClick = true;
-      gesture.offset = Math.min(0, dx);
-      panel.style.transform = `translateX(${gesture.offset}px)`;
+      if (sidebarCollapsed) {
+        panel.style.display = "flex";
+        gesture.offset = Math.min(panel.clientWidth, Math.max(0, dx));
+        panel.style.transform = `translateX(${gesture.offset - panel.clientWidth}px)`;
+      } else {
+        gesture.offset = Math.min(0, dx);
+        panel.style.transform = `translateX(${gesture.offset}px)`;
+      }
     };
     const end = () => {
-      const close = gesture?.axis === "horizontal" && -gesture.offset >= Math.min(80, panel.clientWidth * 0.25);
+      const toggle = gesture?.axis === "horizontal" && Math.abs(gesture.offset) >= Math.min(80, panel.clientWidth * 0.25);
       reset();
-      if (close) setSidebarCollapsed(true);
+      if (toggle) setSidebarCollapsed(!sidebarCollapsed);
     };
     const cancel = () => { reset(); };
     const click = (event: MouseEvent) => {
@@ -866,20 +950,20 @@ function DrawWorkspace({
       event.stopPropagation();
       suppressClick = false;
     };
-    panel.addEventListener("touchstart", start, { passive: true });
-    panel.addEventListener("touchmove", move, { passive: false });
-    panel.addEventListener("touchend", end);
-    panel.addEventListener("touchcancel", cancel);
-    panel.addEventListener("click", click, true);
+    targetSurface.addEventListener("touchstart", start, { passive: true });
+    targetSurface.addEventListener("touchmove", move, { passive: false });
+    targetSurface.addEventListener("touchend", end);
+    targetSurface.addEventListener("touchcancel", cancel);
+    targetSurface.addEventListener("click", click, true);
     return () => {
       reset();
-      panel.removeEventListener("touchstart", start);
-      panel.removeEventListener("touchmove", move);
-      panel.removeEventListener("touchend", end);
-      panel.removeEventListener("touchcancel", cancel);
-      panel.removeEventListener("click", click, true);
+      targetSurface.removeEventListener("touchstart", start);
+      targetSurface.removeEventListener("touchmove", move);
+      targetSurface.removeEventListener("touchend", end);
+      targetSurface.removeEventListener("touchcancel", cancel);
+      targetSurface.removeEventListener("click", click, true);
     };
-  }, [isMobile, sidebarCollapsed]);
+  }, [isMobile, sidebarCollapsed, authPromptOpen, adminPanelOpen, sharePanelOpen, pendingDelete]);
 
   const createDrawing = useCallback(async () => {
     if (!user) {
@@ -1125,7 +1209,7 @@ function DrawWorkspace({
   }, [activeAccess, activeDrawing, pb, t.status.couldNotShare, t.status.saved, userId]);
 
   const flushScene = useCallback(async () => {
-    if (savingScene.current) return;
+    if (savingScene.current || sessionExpired.current) return;
     const pending = latestScene.current.entries().next().value;
     if (!pending) return;
     const [drawingId, scene] = pending;
@@ -1137,11 +1221,12 @@ function DrawWorkspace({
     if (account !== currentAccount.current) { flushSceneRef.current(); return; }
     if (!saved) latestScene.current.set(drawingId,
       mergeScenes(scene, latestScene.current.get(drawingId) || scene));
-    if (saved && latestScene.current.size && !saveTimer.current) {
+    saveFailures.current = saved ? 0 : saveFailures.current + 1;
+    if (latestScene.current.size && !sessionExpired.current && !saveTimer.current) {
       saveTimer.current = setTimeout(() => {
         saveTimer.current = null;
         flushSceneRef.current();
-      }, 250);
+      }, saved ? 250 : Math.min(30000, 1000 * 2 ** Math.min(saveFailures.current, 5)));
     }
   }, [saveScene]);
   flushSceneRef.current = () => { void flushScene(); };
@@ -1186,6 +1271,9 @@ function DrawWorkspace({
 
   return (
     <main className={`draw-workspace ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+      {isMobile && sidebarCollapsed && !authPromptOpen && !adminPanelOpen && !sharePanelOpen && !pendingDelete ? (
+        <div ref={sidebarEdgeRef} className="sidebar-swipe-edge" aria-hidden="true" />
+      ) : null}
       {isMobile && !sidebarCollapsed ? (
         <button className="sidebar-backdrop" aria-label={t.labels.hideDrawings}
           tabIndex={-1} onClick={() => setSidebarCollapsed(true)} />
@@ -1221,7 +1309,7 @@ function DrawWorkspace({
           ) : null}
         </div>
 
-        {!sidebarCollapsed ? (
+        {!sidebarCollapsed || isMobile ? (
           <>
             <div className="drawing-list">
               {drawings.map((drawing) => (
@@ -1498,6 +1586,72 @@ function DrawingEditor({
   const frameRef = useRef<HTMLDivElement>(null);
   const [lockMenuHost, setLockMenuHost] = useState<HTMLDivElement | null>(null);
   const [toolLocked, setToolLocked] = useState(true);
+  const [showDotGrid, setShowDotGrid] = useState(() => window.localStorage.getItem("draw-dot-grid") !== "off");
+  const dotGridRef = useRef<HTMLDivElement>(null);
+  const updateDotGrid = (state: ReturnType<EditorAPI["getAppState"]>) => {
+    const grid = dotGridRef.current;
+    if (!grid) return;
+    const zoom = state.zoom.value;
+    // Keep the world spacing fixed, revealing coarser levels when zoomed out.
+    let spacing = 24 * zoom;
+    while (spacing < 12) spacing *= 5;
+    grid.style.backgroundSize = `${spacing}px ${spacing}px`;
+    grid.style.backgroundPosition = `${state.scrollX * zoom}px ${state.scrollY * zoom}px`;
+    grid.style.setProperty("--dot-color", state.theme === "dark" ? "#ffffff30" : "#64748b40");
+  };
+  useEffect(() => {
+    if (editorAPI) updateDotGrid(editorAPI.getAppState());
+  }, [editorAPI, showDotGrid]);
+  const [objectActionsHost, setObjectActionsHost] = useState<HTMLDivElement | null>(null);
+  const [, setLockSelection] = useState("");
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame || !module || readOnly) return;
+    let host: HTMLDivElement | null = null;
+    const sync = () => {
+      const panel = frame.querySelector(".App-mobile-menu .panelColumn");
+      if (!panel) {
+        if (host) { host.remove(); host = null; setObjectActionsHost(null); }
+        return;
+      }
+      if (host?.isConnected) return;
+      host = document.createElement("div");
+      panel.append(host);
+      setObjectActionsHost(host);
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(frame, { childList: true, subtree: true });
+    sync();
+    return () => { observer.disconnect(); host?.remove(); };
+  }, [module, readOnly]);
+
+  const changeObjectLock = (unlockAll = false) => {
+    if (!editorAPI || !module || readOnly) return;
+    const state = editorAPI.getAppState();
+    const elements = editorAPI.getSceneElementsIncludingDeleted();
+    const ids = new Set(elements.filter(el => !el.isDeleted &&
+      (unlockAll ? el.locked : state.selectedElementIds[el.id])).map(el => el.id));
+    if (!ids.size) return;
+    // Include frame contents and bound text, matching the native lock action.
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const el of elements) {
+        if (el.isDeleted || ids.has(el.id)) continue;
+        if ((el.frameId && ids.has(el.frameId)) ||
+          (el.type === "text" && el.containerId && ids.has(el.containerId))) {
+          ids.add(el.id); expanded = true;
+        }
+      }
+    }
+    const locked = !unlockAll && elements.filter(el => ids.has(el.id)).every(el => !el.locked);
+    editorAPI.updateScene({
+      elements: elements.map(el => ids.has(el.id) ? module.newElementWith(el, { locked }) : el),
+      appState: { selectedLinearElement: locked ? null : state.selectedLinearElement },
+      captureUpdate: module.CaptureUpdateAction.IMMEDIATELY,
+    });
+  };
 
   // Excalidraw has no public slot for extra-tool menu items. Mount our
   // control beside its laser item and clean it up with the editor/menu.
@@ -1650,7 +1804,9 @@ function DrawingEditor({
 
   return (
     <div className="canvas-frame" ref={frameRef}>
+      <div ref={dotGridRef} className="canvas-dot-grid" aria-hidden="true" hidden={!showDotGrid} />
       {lockMenuHost ? createPortal(
+        <>
         <button type="button" className="dropdown-menu-item dropdown-menu-item-base"
           aria-pressed={toolLocked}
           onClick={() => {
@@ -1666,7 +1822,38 @@ function DrawingEditor({
           </span>
           <span className="dropdown-menu-item__text">{locale === "es" ? "Mantener herramienta activa" : "Keep tool active"}</span>
           <span aria-hidden="true">{toolLocked ? "✓" : ""}</span>
-        </button>, lockMenuHost,
+        </button>
+        <button type="button" className="dropdown-menu-item dropdown-menu-item-base"
+          aria-pressed={showDotGrid}
+          onClick={() => {
+            const visible = !showDotGrid;
+            setShowDotGrid(visible);
+            window.localStorage.setItem("draw-dot-grid", visible ? "on" : "off");
+          }}>
+          <span className="dropdown-menu-item__icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
+              {[4, 10, 16].flatMap(x => [4, 10, 16].map(y => <circle key={`${x}-${y}`} cx={x} cy={y} r="1" />))}
+            </svg>
+          </span>
+          <span className="dropdown-menu-item__text">{locale === "es" ? "Mostrar guía de puntos" : "Show dot grid"}</span>
+          <span aria-hidden="true">{showDotGrid ? "✓" : ""}</span>
+        </button>
+        </>, lockMenuHost,
+      ) : null}
+      {objectActionsHost && editorAPI ? createPortal(
+        <div className="object-lock-actions">
+          <button type="button"
+            disabled={!editorAPI.getSceneElements().some(el => editorAPI.getAppState().selectedElementIds[el.id])}
+            onClick={() => changeObjectLock()}>
+            {editorAPI.getSceneElements().some(el => editorAPI.getAppState().selectedElementIds[el.id] && el.locked)
+              ? (locale === "es" ? "Desbloquear selección" : "Unlock selection")
+              : (locale === "es" ? "Bloquear selección" : "Lock selection")}
+          </button>
+          {editorAPI.getSceneElements().some(el => el.locked) ?
+            <button type="button" onClick={() => changeObjectLock(true)}>
+              {locale === "es" ? "Desbloquear todos" : "Unlock all objects"}
+            </button> : null}
+        </div>, objectActionsHost,
       ) : null}
       {laserError ? <p className="laser-status" role="status">{t.status.laserUnavailable}</p> : null}
       <Excalidraw
@@ -1676,7 +1863,13 @@ function DrawingEditor({
         onPointerUpdate={event => laserSend.current(event)}
         langCode={locale === "es" ? "es-ES" : "en"}
         onChange={(elements, appState, files) => {
-          setToolLocked((appState as ReturnType<EditorAPI["getAppState"]>).activeTool.locked);
+          const state = appState as ReturnType<EditorAPI["getAppState"]>;
+          updateDotGrid(state);
+          setToolLocked(state.activeTool.locked);
+          setLockSelection(JSON.stringify([
+            state.selectedElementIds,
+            (elements as ReturnType<EditorAPI["getSceneElements"]>).filter(el => !el.isDeleted && el.locked).map(el => el.id),
+          ]));
           if (readOnly || applyingRemote.current) return;
           const serialized = serializeAsJSON(elements, appState, files, "local");
           const scene = JSON.parse(serialized) as SceneData;
@@ -1755,7 +1948,10 @@ function AuthPanel({
   const [status, setStatus] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const submitting = useRef(false);
+
   const sendCode = async () => {
+    if (submitting.current) return;
     const normalizedEmail = email.trim().toLowerCase();
 
     if (!normalizedEmail) {
@@ -1763,6 +1959,7 @@ function AuthPanel({
       return;
     }
 
+    submitting.current = true;
     setIsSubmitting(true);
     setStatus(t.auth.working);
 
@@ -1776,11 +1973,13 @@ function AuthPanel({
     } catch {
       setStatus(t.auth.sendError);
     } finally {
+      submitting.current = false;
       setIsSubmitting(false);
     }
   };
 
   const verifyCode = async () => {
+    if (submitting.current) return;
     const trimmedCode = code.trim();
 
     if (!trimmedCode) {
@@ -1788,15 +1987,19 @@ function AuthPanel({
       return;
     }
 
+    submitting.current = true;
     setIsSubmitting(true);
     setStatus(t.auth.working);
 
     try {
       await pb.collection("users").authWithOTP(otpId, trimmedCode);
       setStatus(t.auth.signedIn);
-    } catch {
-      setStatus(t.auth.invalidCode);
+    } catch (error) {
+      const status = Number((error as { status?: number })?.status);
+      setStatus(status === 400 || status === 401 ? t.auth.invalidCode :
+        (locale === "es" ? "No se pudo conectar. Revisa tu conexión e intenta de nuevo." : "Could not connect. Check your connection and try again."));
     } finally {
+      submitting.current = false;
       setIsSubmitting(false);
     }
   };
