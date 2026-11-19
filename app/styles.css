@@ -904,6 +904,7 @@ select:disabled:where(:not(.excalidraw *)) {
   .sidebar-backdrop:hover { background: rgb(23 25 28 / 35%); }
   .draw-sidebar { position: fixed; z-index: 30; inset: 0 auto 0 0; width: min(360px, calc(100vw - 24px)); height: 100dvh; overflow: hidden; border-radius: 0 16px 16px 0; box-shadow: 10px 0 30px rgb(25 31 43 / 14%); }
   .sidebar-collapsed .draw-sidebar { display: none; }
+  .draw-sidebar, .draw-sidebar .drawing-list { touch-action: pan-y pinch-zoom; }
   .sidebar-header { flex-shrink: 0; padding-top: max(14px, env(safe-area-inset-top)); padding-left: max(14px, env(safe-area-inset-left)); }
   .account-panel { flex-shrink: 0; }
   .language-switcher button { min-width: 44px; min-height: 44px; }
@@ -929,24 +930,6 @@ select:disabled:where(:not(.excalidraw *)) {
 .library-status { max-width: 36rem; margin: 0; color: #626a73; text-align: center; overflow-wrap: anywhere; }
 
 .canvas-frame { position: relative; }
-.laser-status {
-  position: absolute;
-  z-index: 10;
-  bottom: max(60px, env(safe-area-inset-bottom));
-  left: 12px;
-  right: 12px;
-  width: fit-content;
-  max-width: min(360px, calc(100% - 24px));
-  margin: 0 auto;
-  border: 1px solid #e8c58b;
-  border-radius: 8px;
-  background: #fff8e8;
-  color: #75490c;
-  padding: 6px 10px;
-  font-size: 12px;
-  line-height: 1.4;
-  pointer-events: none;
-}
 
 
 /* Keep the drawing toolbar focused on editing and canvas navigation. */
@@ -1036,8 +1019,8 @@ select:disabled:where(:not(.excalidraw *)) {
   top: max(56px, env(safe-area-inset-top));
   bottom: max(60px, env(safe-area-inset-bottom));
   left: 0;
-  width: 20px;
-  touch-action: pan-y;
+  width: 32px;
+  touch-action: pan-y pinch-zoom;
 }
 
 /* Visual scale guide follows the camera and stays out of exports and input. */

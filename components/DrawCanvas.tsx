@@ -343,7 +343,6 @@ const translations = {
       duplicated: "Duplicado",
       couldNotLoadLimit: "Tus pizarras están disponibles, pero no se pudo consultar el límite. Reconecta para crear más.",
       drawingLimitReached: "Límite alcanzado. Suscríbete para crear más pizarras.",
-      laserUnavailable: "Puntero láser sin conexión. No afecta al guardado.",
       loading: "Cargando dibujos...",
       noDrawings: "Aun no hay dibujos",
       ready: "Listo",
@@ -450,7 +449,6 @@ const translations = {
       duplicated: "Duplicated",
       couldNotLoadLimit: "Your boards are available, but the limit could not be loaded. Reconnect to create more.",
       drawingLimitReached: "Limit reached. Subscribe to create more boards.",
-      laserUnavailable: "Laser pointer offline. Saving is unaffected.",
       loading: "Loading drawings...",
       noDrawings: "No drawings yet",
       ready: "Ready",
@@ -899,6 +897,7 @@ function DrawWorkspace({
 
   // Lock horizontal swipes only after intent is clear, preserving list scrolling.
   useEffect(() => {
+    if (!authReady) return;
     const panel = sidebarRef.current;
     const targetSurface = sidebarCollapsed ? sidebarEdgeRef.current : panel;
     if (!panel || !isMobile || !targetSurface || authPromptOpen || adminPanelOpen || sharePanelOpen || pendingDelete) return;
@@ -963,7 +962,7 @@ function DrawWorkspace({
       targetSurface.removeEventListener("touchcancel", cancel);
       targetSurface.removeEventListener("click", click, true);
     };
-  }, [isMobile, sidebarCollapsed, authPromptOpen, adminPanelOpen, sharePanelOpen, pendingDelete]);
+  }, [authReady, isMobile, sidebarCollapsed, authPromptOpen, adminPanelOpen, sharePanelOpen, pendingDelete]);
 
   const createDrawing = useCallback(async () => {
     if (!user) {
@@ -1582,7 +1581,6 @@ function DrawingEditor({
   const laserSessionId = useRef(crypto.randomUUID());
   const laserSend = useRef<(event: { pointer: { x: number; y: number; tool: "pointer" | "laser" }; button: "down" | "up" }) => void>(() => {});
   const [loadError, setLoadError] = useState("");
-  const [laserError, setLaserError] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   const [lockMenuHost, setLockMenuHost] = useState<HTMLDivElement | null>(null);
   const [toolLocked, setToolLocked] = useState(true);
@@ -1742,14 +1740,9 @@ function DrawingEditor({
         NonNullable<Parameters<EditorAPI["updateScene"]>[0]["collaborators"]>,
     });
     const options = sharedLink ? { query: { share_token: sharedLink.token } } : {};
-    setLaserError(false);
     const sender = createLaserSender({
       sessionId: laserSessionId.current,
-      send: async body => {
-        await pb.send(`/api/drawings/${drawing.id}/laser`, { ...options, method: "POST", body, requestKey: null });
-        if (!disposed) setLaserError(false);
-      },
-      onError: () => { if (!disposed) setLaserError(true); },
+      send: body => pb.send(`/api/drawings/${drawing.id}/laser`, { ...options, method: "POST", body, requestKey: null }),
     });
     laserSend.current = event => {
       if (!readOnly && !disposed) sender.update(event);
@@ -1765,7 +1758,9 @@ function DrawingEditor({
       render();
     }, options).then(unsubscribe => {
       if (disposed) void unsubscribe(); else stop = unsubscribe;
-    }).catch(() => { if (!disposed) setLaserError(true); });
+    }).catch(() => {
+      // A failed laser subscription can be ignored while editing.
+    });
     const expire = setInterval(() => {
       let changed = false;
       for (const [id, item] of collaborators) {
@@ -1855,7 +1850,6 @@ function DrawingEditor({
             </button> : null}
         </div>, objectActionsHost,
       ) : null}
-      {laserError ? <p className="laser-status" role="status">{t.status.laserUnavailable}</p> : null}
       <Excalidraw
         initialData={drawing.scene}
         excalidrawAPI={setEditorAPI}
