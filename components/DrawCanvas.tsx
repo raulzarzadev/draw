@@ -20,6 +20,9 @@ type IconName =
   | "chevronRight"
   | "cloud"
   | "copy"
+  | "lock"
+  | "unlock"
+  | "unlockAll"
   | "logOut"
   | "menu"
   | "plus"
@@ -93,7 +96,9 @@ type SharedDrawingLink = {
 };
 
 type ExcalidrawModule = {
+  MainMenu: typeof import("@excalidraw/excalidraw")["MainMenu"];
   Excalidraw: ComponentType<{
+    children?: React.ReactNode;
     initialData: SceneData;
     langCode?: string;
     onChange?: (elements: unknown[], appState: unknown, files: unknown) => void;
@@ -125,6 +130,8 @@ const adminEmails = String(
   .split(",")
   .map((email) => email.trim().toLowerCase())
   .filter(Boolean);
+
+const drawerMediaQuery = "(max-width: 700px), (any-pointer: coarse)";
 const localDrawingId = "local-free-drawing";
 const localDrawingStorageKey = "draw-local-drawing";
 const defaultRegisteredDrawingLimit = 3;
@@ -542,6 +549,7 @@ function DrawWorkspace({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const mobileMenuRef = useRef<HTMLButtonElement>(null);
+  const [canvasMenuHost, setCanvasMenuHost] = useState<HTMLDivElement | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   const sidebarEdgeRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<string>(t.status.ready);
@@ -773,7 +781,7 @@ function DrawWorkspace({
   }, [pb]);
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia("(max-width: 700px)");
+    const mediaQuery = window.matchMedia(drawerMediaQuery);
     const syncSidebar = () => {
       setIsMobile(mediaQuery.matches);
       setSidebarCollapsed(true);
@@ -987,7 +995,7 @@ function DrawWorkspace({
 
       setDrawings((items) => [normalizeDrawing(drawing), ...items]);
       setActiveId(drawing.id);
-      if (window.matchMedia("(max-width: 700px)").matches) setSidebarCollapsed(true);
+      if (window.matchMedia(drawerMediaQuery).matches) setSidebarCollapsed(true);
       setStatus(t.status.created);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : t.status.couldNotCreate);
@@ -1311,6 +1319,12 @@ function DrawWorkspace({
         {!sidebarCollapsed || isMobile ? (
           <>
             <div className="drawing-list">
+              {activeDrawing ? (
+                <details className="canvas-options" key={activeDrawing.id}>
+                  <summary>{locale === "es" ? "Opciones del lienzo" : "Canvas options"}</summary>
+                  <div ref={setCanvasMenuHost} />
+                </details>
+              ) : null}
               {drawings.map((drawing) => (
                 <div
                   className={`drawing-row ${drawing.id === activeId ? "active" : ""}`}
@@ -1507,6 +1521,8 @@ function DrawWorkspace({
               drawing={activeDrawing}
               locale={locale}
               readOnly={!canEditActiveDrawing}
+              canvasMenuHost={canvasMenuHost}
+              onCanvasAction={() => { if (isMobile) setSidebarCollapsed(true); }}
               scheduleSave={scheduleSave}
               pb={pb}
               sharedLink={sharedLink}
@@ -1560,6 +1576,8 @@ function DrawWorkspace({
 }
 
 function DrawingEditor({
+  canvasMenuHost,
+  onCanvasAction,
   drawing,
   locale,
   readOnly,
@@ -1567,6 +1585,8 @@ function DrawingEditor({
   pb,
   sharedLink,
 }: {
+  canvasMenuHost: HTMLDivElement | null;
+  onCanvasAction: () => void;
   drawing: Drawing;
   locale: Locale;
   readOnly: boolean;
@@ -1583,6 +1603,7 @@ function DrawingEditor({
   const [loadError, setLoadError] = useState("");
   const frameRef = useRef<HTMLDivElement>(null);
   const [lockMenuHost, setLockMenuHost] = useState<HTMLDivElement | null>(null);
+  const [backgroundColor, setBackgroundColor] = useState("#ffffff");
   const [toolLocked, setToolLocked] = useState(true);
   const [showDotGrid, setShowDotGrid] = useState(() => window.localStorage.getItem("draw-dot-grid") !== "off");
   const dotGridRef = useRef<HTMLDivElement>(null);
@@ -1623,6 +1644,25 @@ function DrawingEditor({
     sync();
     return () => { observer.disconnect(); host?.remove(); };
   }, [module, readOnly]);
+
+  useEffect(() => {
+    const panel = objectActionsHost?.closest(".App-mobile-menu");
+    if (!panel || !editorAPI) return;
+
+    const dismissPalette = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element) || panel.contains(target)) return;
+      // The color and font pickers render in portals outside the panel.
+      if (frameRef.current?.contains(target) && target.closest(
+        '[data-radix-popper-content-wrapper], .eye-dropper-backdrop, .App-toolbar-content .ToolIcon--selected',
+      )) return;
+
+      editorAPI.updateScene({ appState: { openMenu: null, openPopup: null } });
+    };
+
+    document.addEventListener("pointerdown", dismissPalette, true);
+    return () => document.removeEventListener("pointerdown", dismissPalette, true);
+  }, [editorAPI, objectActionsHost]);
 
   const changeObjectLock = (unlockAll = false) => {
     if (!editorAPI || !module || readOnly) return;
@@ -1795,7 +1835,22 @@ function DrawingEditor({
     );
   }
 
-  const { Excalidraw, serializeAsJSON } = module;
+  const { Excalidraw, MainMenu, serializeAsJSON } = module;
+  const Items = MainMenu.DefaultItems;
+  const selectedIds = editorAPI?.getAppState().selectedElementIds;
+  const selectedObjects = objectActionsHost && editorAPI
+    ? editorAPI.getSceneElements().filter(element => selectedIds?.[element.id])
+    : [];
+  const selectionLocked = selectedObjects.some(element => element.locked);
+  const selectionLockLabel = selectionLocked
+    ? (locale === "es" ? "Desbloquear selección" : "Unlock selection")
+    : (locale === "es" ? "Bloquear selección" : "Lock selection");
+  const unlockAllLabel = locale === "es" ? "Desbloquear todos" : "Unlock all objects";
+  const backgroundLabel = locale === "es" ? "Fondo del lienzo" : "Canvas background";
+  const changeBackground = (color: string) => editorAPI?.updateScene({
+    appState: { viewBackgroundColor: color },
+    captureUpdate: module.CaptureUpdateAction.IMMEDIATELY,
+  });
 
   return (
     <div className="canvas-frame" ref={frameRef}>
@@ -1838,15 +1893,15 @@ function DrawingEditor({
       {objectActionsHost && editorAPI ? createPortal(
         <div className="object-lock-actions">
           <button type="button"
-            disabled={!editorAPI.getSceneElements().some(el => editorAPI.getAppState().selectedElementIds[el.id])}
+            disabled={!selectedObjects.length}
+            title={selectionLockLabel} aria-label={selectionLockLabel}
             onClick={() => changeObjectLock()}>
-            {editorAPI.getSceneElements().some(el => editorAPI.getAppState().selectedElementIds[el.id] && el.locked)
-              ? (locale === "es" ? "Desbloquear selección" : "Unlock selection")
-              : (locale === "es" ? "Bloquear selección" : "Lock selection")}
+            <Icon name={selectionLocked ? "unlock" : "lock"} />
           </button>
           {editorAPI.getSceneElements().some(el => el.locked) ?
-            <button type="button" onClick={() => changeObjectLock(true)}>
-              {locale === "es" ? "Desbloquear todos" : "Unlock all objects"}
+            <button type="button" title={unlockAllLabel} aria-label={unlockAllLabel}
+              onClick={() => changeObjectLock(true)}>
+              <Icon name="unlockAll" />
             </button> : null}
         </div>, objectActionsHost,
       ) : null}
@@ -1859,6 +1914,7 @@ function DrawingEditor({
         onChange={(elements, appState, files) => {
           const state = appState as ReturnType<EditorAPI["getAppState"]>;
           updateDotGrid(state);
+          setBackgroundColor(state.viewBackgroundColor);
           setToolLocked(state.activeTool.locked);
           setLockSelection(JSON.stringify([
             state.selectedElementIds,
@@ -1875,36 +1931,6 @@ function DrawingEditor({
           lastFingerprint.current = fingerprint;
           scheduleSave(scene);
         }}
-        renderTopRightUI={(mobile, state) => {
-          if (!mobile || readOnly) return null;
-          const selectedColors = new Set(editorAPI?.getSceneElements()
-            .filter(element => state.selectedElementIds[element.id])
-            .map(element => element.strokeColor));
-          const mixed = selectedColors.size > 1;
-          const color = selectedColors.size === 1 ? [...selectedColors][0] : state.currentItemStrokeColor;
-          const label = locale === "es"
-            ? `Colores y estilo: ${mixed ? "varios colores" : color}`
-            : `Colors and style: ${mixed ? "mixed colors" : color}`;
-          return (
-          <button className="canvas-quick-color" type="button"
-            title={label}
-            aria-label={label}
-            aria-expanded={state.openMenu === "shape"}
-            onClick={() => {
-              if (!editorAPI) return;
-              const current = editorAPI.getAppState();
-              const opening = current.openMenu !== "shape";
-              const hasSelection = Object.values(current.selectedElementIds).some(Boolean);
-              if (opening && !hasSelection && ["selection", "eraser", "hand", "laser", "custom"].includes(current.activeTool.type)) {
-                editorAPI.setActiveTool({ type: "freedraw" });
-              }
-              editorAPI.updateScene({ appState: { openMenu: opening ? "shape" : null } });
-            }}>
-            <span className="canvas-color-swatch" aria-hidden="true"
-              style={{ background: mixed ? "conic-gradient(#e03131 0deg 90deg, #1971c2 90deg 180deg, #2f9e44 180deg 270deg, #fcc419 270deg)" : color }} />
-          </button>
-          );
-        }}
         viewModeEnabled={readOnly}
         UIOptions={{
           canvasActions: {
@@ -1916,7 +1942,31 @@ function DrawingEditor({
             toggleTheme: true,
           },
         }}
-      />
+      >
+        {canvasMenuHost && createPortal(
+          <div className="canvas-options-items">
+            <div onClick={onCanvasAction}>
+              {!readOnly && <Items.LoadScene />}
+              <Items.SaveToActiveFile />
+              <Items.Export />
+              <Items.SaveAsImage />
+              <Items.SearchMenu />
+              <Items.Help />
+              {!readOnly && <Items.ClearCanvas />}
+            </div>
+            <Items.Socials />
+            <Items.ToggleTheme />
+            {!readOnly && editorAPI && <fieldset className="canvas-background-field">
+              <legend>{backgroundLabel}</legend>
+              {["#ffffff", "#f8f9fa", "#f5faff", "#fffce8", "#fdf8f6"].map(color => (
+                <button key={color} type="button" aria-label={color} aria-pressed={backgroundColor === color}
+                  style={{ backgroundColor: color }} onClick={() => changeBackground(color)} />
+              ))}
+              <input type="color" aria-label={backgroundLabel} value={backgroundColor}
+                onChange={event => changeBackground(event.currentTarget.value)} />
+            </fieldset>}
+          </div>, canvasMenuHost)}
+      </Excalidraw>
     </div>
   );
 }
@@ -2552,6 +2602,9 @@ function Icon({ name }: { name: IconName }) {
       "M8 8h10v10H8z",
       "M6 16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1",
     ],
+    lock: ["M5 10h14v11H5z", "M8 10V7a4 4 0 0 1 8 0v3", "M12 15v2"],
+    unlock: ["M5 10h14v11H5z", "M8 10V7a4 4 0 0 1 8 0", "M12 15v2"],
+    unlockAll: ["M7 9h13v11H7z", "M10 9V6a4 4 0 0 1 8 0", "M3 13v10h13", "M14 14v2"],
     logOut: [
       "M10 17l5-5-5-5",
       "M15 12H3",

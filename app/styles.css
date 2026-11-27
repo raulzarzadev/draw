@@ -779,7 +779,7 @@ select:disabled:where(:not(.excalidraw *)) {
 }
 
 /* Keep desktop navigation quiet so the canvas is the primary workspace. */
-@media (min-width: 701px) {
+@media (min-width: 701px) and (not (any-pointer: coarse)) {
   .draw-workspace { grid-template-columns: 240px minmax(0, 1fr); }
   .draw-workspace.sidebar-collapsed { grid-template-columns: 48px minmax(0, 1fr); }
   .draw-sidebar { background: #fcfcfd; }
@@ -869,7 +869,7 @@ select:disabled:where(:not(.excalidraw *)) {
 .admin-panel { max-height: calc(100dvh - 32px); min-height: 0; }
 .drawing-save-status { min-width: 0; }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (any-pointer: coarse) {
   .draw-workspace,
   .draw-workspace.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
   .canvas-column {
@@ -971,35 +971,40 @@ select:disabled:where(:not(.excalidraw *)) {
   height: 30px;
 }
 
-.canvas-frame .excalidraw .canvas-quick-color {
-  grid-column: 2;
-  grid-row: 2;
-  display: flex;
-  align-items: center;
-  width: 30px;
-  height: 30px;
-  margin: 6px 0 0 6px;
+/* Both canvas layers must share the editor origin when mobile controls use flow layout. */
+.canvas-frame .excalidraw > .excalidraw__canvas-wrapper {
+  position: absolute;
+  inset: 0;
 }
- .canvas-frame .excalidraw .canvas-quick-color {
-  justify-content: center;
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0;
-  border: 1px solid var(--sidebar-border-color);
-  border-radius: 6px;
-  background: var(--island-bg-color);
-  color: var(--color-on-surface);
-  cursor: pointer;
-}
-.canvas-frame .excalidraw .canvas-quick-color[aria-expanded="true"] { background: var(--color-primary-light); }
-.canvas-frame .excalidraw .canvas-quick-color:focus-visible { outline: 2px solid #655dc4; outline-offset: 2px; }
+.canvas-frame .excalidraw .excalidraw__canvas { top: 0; left: 0; }
 
-.canvas-color-swatch {
-  display: block;
-  width: 18px;
-  height: 18px;
-  border: 1px solid rgb(0 0 0 / 20%);
-  border-radius: 4px;
+/* Stack the mobile controls in document flow above the absolute canvas. */
+.canvas-frame .excalidraw-container:has(> .App-bottom-bar) {
+  flex-direction: column;
+}
+.canvas-frame .excalidraw .App-top-bar {
+  position: relative;
+  inset: auto;
+  padding: var(--editor-container-padding) var(--editor-container-padding) 0;
+}
+/* Contextual keyboard hints otherwise add a row above the mobile controls. */
+.canvas-frame .excalidraw--mobile .App-top-bar > .HintViewer {
+  display: none;
+}
+.canvas-frame .excalidraw .App-bottom-bar {
+  position: relative;
+  inset: auto;
+  align-items: flex-start;
+  padding-top: 4px;
+  z-index: var(--zIndex-layerUI);
+}
+.canvas-frame .excalidraw .App-bottom-bar > .Island {
+  position: relative;
+  flex-direction: column-reverse;
+}
+.canvas-frame .excalidraw .App-toolbar-content .dropdown-menu--mobile {
+  top: 100%;
+  bottom: auto;
 }
 
 /* Keep repeat drawing enabled by default without a separate toolbar control. */
@@ -1007,8 +1012,9 @@ select:disabled:where(:not(.excalidraw *)) {
   display: none;
 }
 
-.object-lock-actions { display: grid; gap: 8px; border-top: 1px solid #edf0f4; padding-top: 12px; }
-.object-lock-actions button { min-height: 44px; text-align: left; }
+.object-lock-actions { display: flex; gap: 6px; }
+.object-lock-actions button { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 8px; color: var(--icon-fill-color); background: var(--button-bg); cursor: pointer; }
+.object-lock-actions button:hover:enabled { background: var(--button-hover-bg); }
 .object-lock-actions button:disabled { opacity: .5; cursor: default; }
 .object-lock-actions button:focus-visible { outline: 2px solid #655dc4; outline-offset: 2px; }
 
@@ -1031,4 +1037,108 @@ select:disabled:where(:not(.excalidraw *)) {
   pointer-events: none;
   background-image: radial-gradient(circle at 0 0, var(--dot-color, #64748b40) 1px, transparent 1.1px);
   background-size: 24px 24px;
+}
+
+.canvas-frame .excalidraw .main-menu-trigger { display: none; }
+
+.canvas-options { flex-shrink: 0; font-size: 14px; }
+.canvas-options summary { cursor: pointer; font-weight: 600; padding: 12px 8px; }
+.canvas-options-items .dropdown-menu-item {
+  justify-content: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+}
+.canvas-options-items .dropdown-menu-item:hover { background: #eeeff3; }
+.canvas-options-items svg { display: block; width: 17px; height: 17px; }
+.canvas-options-items .dropdown-menu-item__shortcut { margin-left: auto; color: #666; font-size: 11px; }
+.canvas-background-field { display: flex; align-items: center; gap: 6px; border: 0; margin: 6px 0; padding: 6px; }
+.canvas-background-field legend { font-size: 13px; }
+.canvas-background-field button, .canvas-background-field input { width: 26px; height: 26px; min-height: 26px; padding: 1px; }
+.canvas-background-field button[aria-pressed="true"] { outline: 2px solid #655dc4; }
+
+/* Let the two native toolbars share intrinsic-width tracks in a centered row. */
+.canvas-frame .excalidraw--mobile:has(.mobile-misc-tools-container) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  align-content: start;
+}
+.canvas-frame .excalidraw--mobile .App-top-bar,
+.canvas-frame .excalidraw--mobile .App-top-bar > section,
+.canvas-frame .excalidraw--mobile .App-top-bar > section > .Stack,
+.canvas-frame .excalidraw--mobile .App-toolbar-container:has(> .mobile-misc-tools-container),
+.canvas-frame .excalidraw--mobile:has(.App-top-bar) .App-bottom-bar,
+.canvas-frame .excalidraw--mobile:has(.App-top-bar) .App-bottom-bar > .Island {
+  display: contents;
+}
+.canvas-frame .excalidraw--mobile .App-toolbar--mobile {
+  justify-self: center;
+  width: fit-content;
+  margin-top: var(--editor-container-padding);
+  max-width: calc(100% - 2 * var(--editor-container-padding));
+}
+.canvas-frame .excalidraw--mobile .App-toolbar--mobile > .Stack_horizontal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.canvas-frame .excalidraw--mobile .App-toolbar--mobile,
+.canvas-frame .excalidraw--mobile .mobile-misc-tools-container,
+.canvas-frame .excalidraw--mobile .App-bottom-bar footer.App-toolbar,
+.canvas-frame .excalidraw--mobile .App-mobile-menu {
+  position: relative;
+  z-index: var(--zIndex-layerUI);
+  pointer-events: var(--ui-pointerEvents);
+}
+.canvas-frame .excalidraw--mobile .mobile-misc-tools-container {
+  inset: auto;
+  grid-column: 2;
+  margin: 4px 4px 0 0;
+}
+.canvas-frame .excalidraw--mobile .App-bottom-bar footer.App-toolbar {
+  grid-area: 2 / 3;
+  align-self: start;
+  margin-top: 4px;
+  width: fit-content;
+  background: var(--island-bg-color);
+  border-radius: var(--border-radius-lg);
+}
+.canvas-frame .excalidraw--mobile .App-mobile-menu {
+  grid-area: 3 / 1 / 4 / -1;
+  place-self: start center;
+  min-height: 0;
+  max-height: calc(100% - 12px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  width: min(48rem, calc(100% - 2 * var(--editor-container-padding)));
+  margin: 6px 0 0;
+  padding: 4px 4px 8px;
+  border: 1px solid var(--sidebar-border-color);
+  border-radius: var(--border-radius-lg);
+  box-shadow: var(--shadow-island);
+}
+.canvas-frame .excalidraw .App-toolbar-content { padding: 0 3px; gap: 3px; }
+.canvas-frame .excalidraw .App-mobile-menu { background: var(--island-bg-color); }
+
+.canvas-frame .excalidraw--mobile .App-mobile-menu .panelColumn {
+  flex-flow: row wrap;
+  align-items: flex-start;
+  gap: 12px 16px;
+}
+.canvas-frame .excalidraw--mobile .App-mobile-menu .panelColumn > * {
+  flex: 1 1 max-content;
+  max-width: 100%;
 }
