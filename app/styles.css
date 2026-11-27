@@ -937,40 +937,6 @@ select:disabled:where(:not(.excalidraw *)) {
   display: none;
 }
 
-/* Place mobile navigation immediately below the drawing tools. */
-.canvas-frame .excalidraw .App-toolbar-container:has(> .mobile-misc-tools-container) {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  grid-template-rows: auto auto;
-  grid-auto-flow: row;
-  align-items: start;
-  max-width: 100%;
-  min-width: 0;
-}
-.canvas-frame .excalidraw .App-toolbar--mobile {
-  box-sizing: border-box;
-  grid-column: 1 / -1;
-  grid-row: 1;
-  max-width: 100%;
-}
-
-.canvas-frame .excalidraw .mobile-misc-tools-container {
-  position: static;
-  grid-column: 1;
-  grid-row: 2;
-  flex-shrink: 0;
-  max-width: 100%;
-  align-self: flex-start;
-  flex-direction: row;
-  margin-top: 6px;
-  border: 1px solid var(--sidebar-border-color);
-  border-radius: var(--border-radius-lg);
-}
-.canvas-frame .excalidraw .mobile-misc-tools-container .ToolIcon__icon {
-  width: 30px;
-  height: 30px;
-}
-
 /* Both canvas layers must share the editor origin when mobile controls use flow layout. */
 .canvas-frame .excalidraw > .excalidraw__canvas-wrapper {
   position: absolute;
@@ -1068,34 +1034,40 @@ select:disabled:where(:not(.excalidraw *)) {
 .canvas-background-field button, .canvas-background-field input { width: 26px; height: 26px; min-height: 26px; padding: 1px; }
 .canvas-background-field button[aria-pressed="true"] { outline: 2px solid #655dc4; }
 
-/* Let the two native toolbars share intrinsic-width tracks in a centered row. */
+/* Keep drawing modes above the contextual actions and palette. */
 .canvas-frame .excalidraw--mobile:has(.mobile-misc-tools-container) {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
   align-content: start;
 }
 .canvas-frame .excalidraw--mobile .App-top-bar,
 .canvas-frame .excalidraw--mobile .App-top-bar > section,
 .canvas-frame .excalidraw--mobile .App-top-bar > section > .Stack,
-.canvas-frame .excalidraw--mobile .App-toolbar-container:has(> .mobile-misc-tools-container),
+.canvas-frame .excalidraw--mobile .App-toolbar--mobile,
+.canvas-frame .excalidraw--mobile .App-toolbar--mobile > .Stack_horizontal,
 .canvas-frame .excalidraw--mobile:has(.App-top-bar) .App-bottom-bar,
 .canvas-frame .excalidraw--mobile:has(.App-top-bar) .App-bottom-bar > .Island {
   display: contents;
 }
-.canvas-frame .excalidraw--mobile .App-toolbar--mobile {
+.canvas-frame .excalidraw--mobile .App-toolbar-container:has(> .mobile-misc-tools-container) {
+  grid-area: 1 / 1;
   justify-self: center;
-  width: fit-content;
-  margin-top: var(--editor-container-padding);
-  max-width: calc(100% - 2 * var(--editor-container-padding));
-}
-.canvas-frame .excalidraw--mobile .App-toolbar--mobile > .Stack_horizontal {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: center;
+  gap: var(--space-factor);
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--editor-container-padding));
+  box-sizing: border-box;
+  margin-top: var(--editor-container-padding);
+  padding: var(--space-factor);
+  background: var(--island-bg-color);
+  box-shadow: var(--shadow-island);
+  border-radius: var(--border-radius-lg);
 }
-.canvas-frame .excalidraw--mobile .App-toolbar--mobile,
-.canvas-frame .excalidraw--mobile .mobile-misc-tools-container,
+.canvas-frame .excalidraw--mobile .App-toolbar-container:has(> .mobile-misc-tools-container),
 .canvas-frame .excalidraw--mobile .App-bottom-bar footer.App-toolbar,
 .canvas-frame .excalidraw--mobile .App-mobile-menu {
   position: relative;
@@ -1103,12 +1075,22 @@ select:disabled:where(:not(.excalidraw *)) {
   pointer-events: var(--ui-pointerEvents);
 }
 .canvas-frame .excalidraw--mobile .mobile-misc-tools-container {
-  inset: auto;
-  grid-column: 2;
-  margin: 4px 4px 0 0;
+  position: static;
+  order: -1;
+  flex-direction: row;
+  gap: var(--space-factor);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.canvas-frame .excalidraw--mobile .App-toolbar-container .Shape > .ToolIcon__icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--border-radius-lg);
 }
 .canvas-frame .excalidraw--mobile .App-bottom-bar footer.App-toolbar {
-  grid-area: 2 / 3;
+  grid-area: 2 / 1;
+  justify-self: center;
   align-self: start;
   margin-top: 4px;
   width: fit-content;
